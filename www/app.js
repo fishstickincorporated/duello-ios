@@ -214,7 +214,7 @@ const IS_CAPACITOR = (typeof window !== 'undefined' && !!window.Capacitor);
 // App version (v115): the ?v=N cache-buster in index.html. The local
 // definitions bundle is versioned with the same number so a rebuilt
 // bundle is fetched fresh instead of served stale from the cache.
-const APP_VERSION = 319;
+const APP_VERSION = 320;
 // v192: transient failures are retried, not surfaced. On iOS a
 // dead connection throws TypeError('Load failed') (WebKit) —
 // Jeff saw that literal text on sign-in and on the challenge
@@ -4743,7 +4743,7 @@ function enterGameScreen() {
   // floor instead of the old game's low value.
   clearByoyomi(); byoyomiEnding = false; byoyomiLastSide = null;
   { const ch = $('clockHuman'), cb = $('clockBot'); if (ch) ch.textContent = fmtClock(game.clocks.human); if (cb) cb.textContent = fmtClock(game.clocks.bot); }
-  clearStatDelay(); statShownGameId = null; provisionalStatGameId = null; provisionalStatGameObj = null;
+  clearStatDelay(); statShownGameId = null; provisionalStatGameId = null; provisionalStatGameObj = null; provisionalStatHadClockAtZero = false;
   // v218: a new game never starts in review mode — a challenge
   // accepted while a review was open used to leak reviewMode into
   // the fresh game (the old Play Again path cleared it; the new
@@ -5705,16 +5705,19 @@ function reviewBoardHint() {
   // works.
   if (replayMoveIsOptimal(n)) return;
   // v317 (Jeff, Dec 17, 2026): Reveal Optimal Words is a Pro
-  // feature. A Free user tapping Optimal here gets the full-height
-  // Pro/Free banners over the review instead of the reveal — going
-  // Pro there dismisses the banners and the reveal runs (see the
-  // Pro card's Go Pro handler); backing out reveals nothing. Pro
-  // users fall straight through to the reveal below. The gate sits
-  // after every guard above, so it only fires on a tap the button
-  // actually allows (your move, not already optimal, a move
-  // exists). v319: the banners are an OVERLAY now (openProOverlay)
-  // — the review never leaves; the v317 navigation to the
-  // Subscription screen is gone.
+  // feature. A Free user tapping Optimal here gets just the Pro
+  // banner over the review instead of the reveal — going Pro there
+  // dismisses the banner and the reveal runs (see the Pro card's
+  // Go Pro handler); backing out reveals nothing. Pro users fall
+  // straight through to the reveal below. The gate sits after every
+  // guard above, so it only fires on a tap the button actually
+  // allows (your move, not already optimal, a move exists). v319:
+  // the banner is an OVERLAY now (openProOverlay) — the review
+  // never leaves; the v317 navigation to the Subscription screen
+  // is gone. v320: the overlay shows ONLY the Pro card, with the
+  // review visible on all sides — title, carousel chrome, Free
+  // card, dots, and Back are hidden in overlay mode (see the
+  // .pro-overlay CSS).
   if (!(me && me.pro)) {
     reviewOptimalGate = { n };
     openProOverlay();
@@ -6342,7 +6345,13 @@ function renderGame() {
   // moves', while every other game hides it). The status line is hidden
   // in ALL reviews now; the reason still shows in the stat window
   // ($('statReason')), and during a live game the status works as before.
-  $('gameDim').classList.toggle('dimmed', finished && !$('statWindow').classList.contains('hidden'));
+  // v320 (Jeff, Dec 17, 2026): the dim belongs to the window, not to
+  // the finish. renderGame used to derive it from `finished`, so any
+  // render while the provisional window was open (a poll landing with
+  // the game still active) stripped the dim and left the bright board
+  // behind the window — the light flash. The dim is on whenever the
+  // window is open, off whenever it is closed.
+  $('gameDim').classList.toggle('dimmed', !$('statWindow').classList.contains('hidden'));
   // Every finish shows the stats window at once now, including
   // time expiry (Nov 5, 2026 — the old 3s final-board view is
   // gone). Tapping the backdrop still dismisses it to the board.
@@ -6355,14 +6364,21 @@ function renderGame() {
   // An authoritative ACTIVE state (a fresh game object — replies
   // and polls replace it, optimistic renders reuse it) means the
   // local end call was wrong, so the provisional window closes
-  // and the game plays on.
+  // and the game plays on. v320: only when the end's own premise
+  // is gone — a clock that was at 0 when the window opened has
+  // risen again (the v258 Barbara correction). A both-0 / shot-clock
+  // end with the clock still at 0 is server-confirmed and never
+  // wrong, and a forfeit / double-pass end has no clock at 0 at
+  // all, so its POST decides it — a poll landing active in that
+  // window used to close the window and strip the dim, which was
+  // the light flash behind the stat window (Jeff, Dec 17, 2026).
   if (finished && game.stats) {
     if (provisionalStatGameId === game.id) {
       const wasOpen = !$('statWindow').classList.contains('hidden');
-      provisionalStatGameId = null; provisionalStatGameObj = null;
+      provisionalStatGameId = null; provisionalStatGameObj = null; provisionalStatHadClockAtZero = false;
       if (wasOpen) showStatWindow(game.stats, { patch: true });
     } else showStatWindowDelayed(game.stats);
-  } else if (!finished && provisionalStatGameId === game.id && game !== provisionalStatGameObj) {
+  } else if (!finished && provisionalStatGameId === game.id && game !== provisionalStatGameObj && provisionalStatHadClockAtZero && game.clocks.human > 0 && game.clocks.bot > 0) {
     closeProvisionalStatWindow();
   }
   // v205: a live online game that just finished — the server already
@@ -10363,6 +10379,13 @@ let statDelayTimer = null, statShownGameId = null;
 // object identity distinguishes optimistic renders (same object)
 // from authoritative replies/polls (fresh object) in renderGame.
 let provisionalStatGameId = null, provisionalStatGameObj = null;
+// v320 (Jeff, Dec 17, 2026): whether a clock was already at 0 when the
+// provisional window opened. A fresh ACTIVE object only proves the
+// local end call wrong when the 0 that ended the game has risen again
+// (the v258 Barbara correction); a forfeit / double-pass end has no
+// clock at 0, and its POST — not a poll — decides it, so it must never
+// close on a fresh object. See the close gate in renderGame.
+let provisionalStatHadClockAtZero = false;
 // v309 (Jeff, Dec 15, 2026): the provisional window shows the real Elo
 // moves at once instead of blank placeholders. The delta is exactly
 // computable client-side — same formula as engine.eloDelta (K=32) and
@@ -10381,6 +10404,7 @@ function openProvisionalStatWindow(reason, winnerSide) {
   if ($('gameScreen') && $('gameScreen').classList.contains('hidden')) return false;
   if (statShownGameId === game.id || provisionalStatGameId === game.id) return false;
   provisionalStatGameId = game.id; provisionalStatGameObj = game;
+  provisionalStatHadClockAtZero = game.clocks.human <= 0 || game.clocks.bot <= 0;
   // v309: the game just ended, so the review origin IS this game —
   // the Play Again button belongs on the provisional window too,
   // not only on the patched one (its 10s deadline is stamped at
@@ -10399,7 +10423,7 @@ function openProvisionalStatWindow(reason, winnerSide) {
 function closeProvisionalStatWindow() {
   if (!provisionalStatGameId) return;
   const gid = provisionalStatGameId;
-  provisionalStatGameId = null; provisionalStatGameObj = null;
+  provisionalStatGameId = null; provisionalStatGameObj = null; provisionalStatHadClockAtZero = false;
   // The game did not end after all: let the real finish show the
   // window, and do not let the false alarm eat the Play Again
   // window (its deadline was stamped at the provisional open).
@@ -14459,18 +14483,27 @@ function openProScreen(from) { proScreenReturnTo = (from === 'homeScreen') ? 'ho
 // stays hidden, the game stream stays open, and the overlay takes
 // the 'proOverlay' scroll lock while it is up. The normal
 // Subscription flow (openProScreen above) is untouched.
+// v320 (Jeff, Dec 17, 2026): the overlay shows LITERALLY JUST the
+// Pro banner — the section is a dimmed backdrop (rgba(10,12,16,0.55))
+// and the .pro-overlay CSS hides the title, carousel chrome, Free
+// card, dots, and Back button, so the review stays visible on all
+// four sides of the card. No JS change to the show/hide shape was
+// needed; only the pill measurement moved (below).
 function openProOverlay() {
   proOverlayOpen = true;
   proScreenReturnTo = 'gameScreen';
   proCarouselIndex = 0; renderProScreen();
   const el = $('profileProScreen');
   el.classList.remove('hidden');
-  el.classList.add('pro-overlay');
-  lockBodyScroll('proOverlay');
-  // Same pill-height measurement as openProScreen, after unhiding
-  // (offsetHeight is 0 while hidden).
+  // v320: measure the pill BEFORE adding .pro-overlay — the Back
+  // button is display:none in overlay mode, so its offsetHeight
+  // reads 0 once the class lands (the overlay itself never reads
+  // --dict-pill-h; this keeps the value true for the next normal
+  // open, which re-measures anyway).
   const proPill = $('proBackBtn');
   if (proPill) el.style.setProperty('--dict-pill-h', proPill.offsetHeight + 'px');
+  el.classList.add('pro-overlay');
+  lockBodyScroll('proOverlay');
 }
 function closeProOverlay() {
   if (!proOverlayOpen) return;
